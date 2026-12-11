@@ -66,3 +66,20 @@ export function framedDamage(items:CueEvent[],index:number):Buffer {
   parts[index]=changed;
   return Buffer.concat(parts);
 }
+
+export interface FrameSpan {
+  from:number;
+  until:number;
+  kind:number;
+}
+export function frameSpans(bytes:Buffer):FrameSpan[] {
+  const spans:FrameSpan[]=[];
+  let at=0;
+  while (at<bytes.length) {
+    const length=bytes.readUInt32BE(at+4);
+    spans.push({from:at,until:at+16+length,kind:bytes[at+3]!});
+    at+=16+length;
+  }
+  assert.equal(at,bytes.length);
+  return spans;
+}

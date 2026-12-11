@@ -10,6 +10,7 @@ import { DeskError, digest, fail, integer, name } from './score/value.js';
 
 const commands={
   encode:'RECORDS.jsonl OUTPUT.tcd',
+  compact:'RECORDS.jsonl OUTPUT.tcd',
   inspect:'REEL.tcd [--chunk N]',
   compare:'OLD.tcd NEW.tcd [--chunk N]',
   review:'REEL.tcd VENUE.json [--chunk N]',
@@ -59,17 +60,21 @@ async function main(argv:string[]):Promise<void> {
     }
   }
   const allowed:Record<Command,string[]>={
-    encode:[],inspect:['chunk'],compare:['chunk'],review:['chunk'],trace:['from','until','chunk'],
+    encode:[],compact:[],inspect:['chunk'],compare:['chunk'],review:['chunk'],trace:['from','until','chunk'],
     excerpt:['from','until'],preview:['at','chunk'],schedule:['gap','at','chunk'],issue:['chunk'],verify:['chunk'],
   };
   if (Object.keys(values).some(flag=>!allowed[command].includes(flag))) fail('usage','此命令不支持该选项');
-  const count:Record<Command,number>={encode:2,inspect:1,compare:2,review:2,trace:2,excerpt:1,preview:3,schedule:2,issue:4,verify:3};
+  const count:Record<Command,number>={encode:2,compact:2,inspect:1,compare:2,review:2,trace:2,excerpt:1,preview:3,schedule:2,issue:4,verify:3};
   requirePaths(positionals,count[command]);
   const [first,second,third,fourth]=positionals;
   const get=(key:string):string|undefined=>typeof values[key]==='string'?values[key]:undefined;
   const width=get('chunk')?option(get('chunk'),1,65536):4096;
   if (command==='encode') {
     show(await encodeReel(first!,second!));
+    return;
+  }
+  if (command==='compact') {
+    show(await encodeReel(first!,second!,true));
     return;
   }
   if (command==='excerpt') {

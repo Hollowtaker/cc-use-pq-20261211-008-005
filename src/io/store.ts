@@ -4,7 +4,7 @@ import { link, open, unlink } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { Intake } from '../reel/intake.js';
 import { MAX_REEL } from '../reel/transport.js';
-import { RowEncoder } from '../reel/rows.js';
+import { RowEncoder, SegmentEncoder } from '../reel/rows.js';
 import { decode, fail, integer, parse } from '../score/value.js';
 
 const CHUNK=65536;
@@ -84,9 +84,9 @@ export async function atomicNew(path:string,data:Buffer|string):Promise<void> {
   } finally {await unlink(scratch);}
 }
 
-export async function encodeReel(rowsPath:string,outputPath:string) {
+export async function encodeReel(rowsPath:string,outputPath:string,compact=false) {
   const frames:Buffer[]=[];
-  const encoder=new RowEncoder(data=>frames.push(data));
+  const encoder=compact?new SegmentEncoder(data=>frames.push(data)):new RowEncoder(data=>frames.push(data));
   const result=await consume(rowsPath,TEXT_LIMIT,CHUNK,data=>encoder.append(data),()=>encoder.finish());
   await atomicNew(outputPath,Buffer.concat(frames,result.bytes));
   return result;

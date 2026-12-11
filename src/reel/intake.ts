@@ -1,4 +1,5 @@
-import { type CarrierFrame, type ReelSummary, Scanner, type Span } from './transport.js';
+import { decodeSegment, type Segment } from './compact.js';
+import { type CarrierFrame, HEADER, type ReelSummary, Scanner, type Span } from './transport.js';
 import { type CueEvent, event } from '../score/event.js';
 import { type Action, Chapter, type ChapterReport } from '../score/timeline.js';
 import { DeskError, decode, digest, fail, parse, stable } from '../score/value.js';
@@ -65,6 +66,10 @@ export class Intake {
     const span={from,until};
     if (this.current && !this.current.sealed && this.priorEnd<from) this.current.taint('media-gap');
     this.priorEnd=until;
+    if (frame.kind==='segment') {
+      this.receiveSegment(span,payload);
+      return;
+    }
     let row:CueEvent;
     try {
       row=event(parse(decode(payload),true));
@@ -73,6 +78,34 @@ export class Intake {
       this.problem(error.code,span,null,this.current?.sealed?null:this.current);
       return;
     }
+    this.ingest(row,span);
+  }
+
+  private receiveSegment(span:Span,payload:Buffer):void {
+    let segment:Segment;
+    try {
+      segment=decodeSegment(payload);
+    } catch(error) {
+      if (!(error instanceof DeskError)) throw error;
+      this.problem(error.code,span,null,this.current?.sealed?null:this.current);
+      return;
+    }
+    const named=this.chapters.get(segment.program) ?? null;
+    if (!named || named!==this.current || named.sealed) {
+      const open=this.current && !this.current.sealed?this.current:null;
+      this.problem('program',span,null,named ?? open);
+      return;
+    }
+    if (named.start.event.duration!==segment.duration) {
+      this.problem('segment-duration',span,null,named);
+    }
+    for (const action of segment.actions) {
+      const from=span.from+HEADER+action.offset;
+      this.ingest(action.event,{from,until:from+action.length});
+    }
+  }
+
+  private ingest(row:CueEvent,span:Span):void {
     const key=digest(stable(row));
     const previous=this.sequences.get(row.sequence);
     if (previous) {

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
 import { fail, stable } from '../score/value.js';
 
-const MARK = Buffer.from([0x54,0x43,0x44,0x02]);
-const HEADER = 16;
+const PREFIX = Buffer.from([0x54,0x43,0x44]);
+const EVENT_MARK = Buffer.from([0x54,0x43,0x44,0x02]);
+const SEGMENT_MARK = Buffer.from([0x54,0x43,0x44,0x03]);
+export const HEADER = 16;
 export const MAX_BODY = 4096;
+// 紧凑节目段上限：2048 条动作按最坏记录（停台 320 字节原因）约 674 KiB，取 1 MiB。
+export const MAX_SEGMENT_BODY = 1024*1024;
 export const MAX_REEL = 8*1024*1024;
 const MAX_FRAMES = 16384;
 const MAX_FAULTS = 1024;
@@ -11,14 +15,19 @@ const MAX_FAULTS = 1024;
 function tag(bytes: Buffer): Buffer {
   return createHash('sha256').update(bytes).digest().subarray(0,8);
 }
-export function pack(value: unknown): Buffer {
-  const data=Buffer.from(stable(value));
-  if (!data.length || data.length>MAX_BODY) fail('body-size','帧长度无效');
+function frame(mark: Buffer, data: Buffer, limit: number): Buffer {
+  if (!data.length || data.length>limit) fail('body-size','帧长度无效');
   const header=Buffer.alloc(HEADER);
-  MARK.copy(header);
+  mark.copy(header);
   header.writeUInt32BE(data.length,4);
   tag(data).copy(header,8);
   return Buffer.concat([header,data]);
+}
+export function pack(value: unknown): Buffer {
+  return frame(EVENT_MARK,Buffer.from(stable(value)),MAX_BODY);
+}
+export function packSegment(payload: Buffer): Buffer {
+  return frame(SEGMENT_MARK,payload,MAX_SEGMENT_BODY);
 }
 
 export interface Span {
@@ -27,6 +36,7 @@ export interface Span {
 }
 export interface CarrierFrame extends Span {
   payload:Buffer;
+  kind:'event'|'segment';
 }
 export interface Fault extends Span {
   kind:'skipped'|'bad-length'|'bad-tag'|'short-tail';
@@ -39,7 +49,7 @@ export interface ReelSummary {
 }
 
 export class Scanner {
-  private readonly buffer=Buffer.alloc(HEADER+MAX_BODY);
+  private readonly buffer=Buffer.alloc(HEADER+MAX_SEGMENT_BODY);
   private used=0;
   private base=0;
   private total=0;
@@ -103,14 +113,27 @@ export class Scanner {
   private keepSuffix():number {
     const pending=this.buffer.subarray(0,this.used);
     for (let size=Math.min(3,this.used);size>0;size--) {
-      if (pending.subarray(this.used-size).equals(MARK.subarray(0,size))) return size;
+      if (pending.subarray(this.used-size).equals(PREFIX.subarray(0,size))) return size;
     }
     return 0;
   }
 
+  private locate():number {
+    const pending=this.buffer.subarray(0,this.used);
+    let at=0;
+    while (at+4<=this.used) {
+      const position=pending.indexOf(PREFIX,at);
+      if (position<0 || position+4>this.used) return -1;
+      const version=this.buffer[position+3];
+      if (version===2 || version===3) return position;
+      at=position+1;
+    }
+    return -1;
+  }
+
   private drain(final:boolean):void {
     while (this.used) {
-      const position=this.buffer.subarray(0,this.used).indexOf(MARK);
+      const position=this.locate();
       if (position<0) {
         const suffix=this.keepSuffix();
         this.fault('skipped',this.used-suffix);
@@ -125,8 +148,9 @@ export class Scanner {
         if (final) this.fault('short-tail',this.used);
         return;
       }
+      const segment=this.buffer[3]===3;
       const length=this.buffer.readUInt32BE(4);
-      if (!length || length>MAX_BODY) {
+      if (!length || length>(segment?MAX_SEGMENT_BODY:MAX_BODY)) {
         this.fault('bad-length',1);
         continue;
       }
@@ -141,7 +165,8 @@ export class Scanner {
         continue;
       }
       if (++this.frames>MAX_FRAMES) fail('frame-limit','帧数超过上限');
-      this.accept({from:this.base,until:this.base+size,payload:Buffer.from(payload)});
+      this.accept({from:this.base,until:this.base+size,payload:Buffer.from(payload),
+        kind:segment?'segment':'event'});
       this.discard(size);
     }
   }
